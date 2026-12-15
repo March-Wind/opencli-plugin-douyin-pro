@@ -1,3 +1,4 @@
+import { decimal } from './precise.js';
 import { ArgumentError } from '@jackwener/opencli/errors';
 
 export const AWEME_ID_PATTERN = /^\d{15,20}$/;
@@ -11,23 +12,23 @@ export const COMMENT_LIMIT_DEFAULT = 20;
  * first, which knows how to follow them) and anything non-numeric.
  */
 export function parseAwemeId(input) {
-    const raw = String(input ?? '').trim();
+    const raw = typeof input === 'string' ? input.trim() : decimal(input);
     if (!raw) throw new ArgumentError('aweme id is required');
-    const fromUrl = raw.match(/douyin\.com\/(?:video|note)\/(\d{15,20})/);
-    const candidate = fromUrl ? fromUrl[1] : raw;
-    if (!AWEME_ID_PATTERN.test(candidate)) {
-        throw new ArgumentError(
-            `"${raw}" is not a Douyin aweme id`,
-            'Expected the 15-20 digit id, a https://www.douyin.com/video/<id> URL or a /note/<id> URL. Share short links (v.douyin.com/...) must be resolved first, e.g. with `opencli douyin detail <short-link>`.',
-        );
+    if (AWEME_ID_PATTERN.test(raw)) return raw;
+    let url;
+    try { url = new URL(raw); } catch { /* plain invalid input */ }
+    if (url?.origin === 'https://www.douyin.com' && !url.username && !url.password) {
+        const id = /^\/(?:video|note)\/(\d{15,20})\/?$/.exec(url.pathname)?.[1];
+        const modals = url.searchParams.getAll('modal_id');
+        if (id && (!modals.length || (modals.length === 1 && id === modals[0]))) return id;
     }
-    return candidate;
+    throw new ArgumentError('Input is not a Douyin aweme id', 'Use a decimal id or an exact HTTPS work URL.');
 }
 
 export function parseCommentId(input) {
-    const raw = String(input ?? '').trim();
+    const raw = typeof input === 'string' ? input.trim() : decimal(input);
     if (!/^\d{10,25}$/.test(raw)) {
-        throw new ArgumentError(`"${raw}" is not a Douyin comment id`, 'Expected the numeric comment cid as shown by `opencli douyin comments`.');
+        throw new ArgumentError('Input is not a Douyin comment id', 'Expected the numeric comment cid as shown by `opencli douyin comments`.');
     }
     return raw;
 }
@@ -50,10 +51,10 @@ export function isoFromUnix(seconds) {
 export function normalizeCommentRow(comment) {
     if (!comment || typeof comment !== 'object') return null;
     return {
-        cid: String(comment.cid ?? ''),
+        cid: decimal(comment.cid),
         text: comment.text ?? '',
         nickname: comment.user?.nickname ?? '',
-        uid: String(comment.user?.uid ?? ''),
+        uid: decimal(comment.user?.uid),
         sec_uid: comment.user?.sec_uid ?? '',
         digg_count: comment.digg_count ?? 0,
         reply_count: comment.reply_comment_total ?? 0,
@@ -66,7 +67,7 @@ export function normalizeCommentRow(comment) {
 export function normalizeAwemeRow(aweme) {
     if (!aweme || typeof aweme !== 'object') return null;
     return {
-        aweme_id: String(aweme.aweme_id ?? ''),
+        aweme_id: decimal(aweme.aweme_id),
         desc: aweme.desc ?? '',
         author: aweme.author?.nickname ?? '',
         create_time: isoFromUnix(aweme.create_time),
@@ -83,7 +84,7 @@ export function normalizeAwemeRow(aweme) {
 export function normalizeFollowingRow(item) {
     if (!item || typeof item !== 'object') return null;
     return {
-        uid: String(item.user?.uid ?? ''),
+        uid: decimal(item.user?.uid),
         sec_uid: item.user?.sec_uid ?? '',
         nickname: item.user?.nickname ?? '',
         signature: item.user?.signature ?? '',

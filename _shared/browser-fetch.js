@@ -1,3 +1,4 @@
+import { parseExact } from './precise.js';
 import { AuthRequiredError, CommandExecutionError } from '@jackwener/opencli/errors';
 import { unwrapEvaluateResult } from './evaluate-result.js';
 
@@ -34,14 +35,14 @@ export async function browserFetch(page, method, url, options = {}) {
         const text = await res.text();
         if (!text.trim()) return res.ok ? null : { status_code: res.status, status_msg: 'Empty response body' };
         try {
-          const data = JSON.parse(text);
-          if (!res.ok) return { status_code: res.status, status_msg: data?.status_msg || data?.message || 'HTTP request failed' };
+          const data = (${parseExact})(text);
+          if (!res.ok) return { status_code: res.status, status_msg: 'HTTP request failed' };
           return data;
         } catch (error) {
-          return { status_code: res.ok ? -2 : res.status, status_msg: \`JSON parse failed: \${text.slice(0, 500) || String(error && error.message || error)}\` };
+          return { status_code: res.ok ? -2 : res.status, status_msg: 'JSON parse failed' };
         }
       } catch (error) {
-        return { status_code: -1, status_msg: String(error && error.message || error) };
+        return { status_code: -1, status_msg: 'Browser request failed' };
       } finally {
         clearTimeout(timer);
       }
@@ -51,25 +52,25 @@ export async function browserFetch(page, method, url, options = {}) {
     try {
         result = unwrapEvaluateResult(await page.evaluate(js));
     } catch (error) {
-        throw new CommandExecutionError(`Douyin API request failed (${method} ${url}): ${error instanceof Error ? error.message : String(error)}`);
+        throw new CommandExecutionError('Douyin API request failed');
     }
     if (result == null) {
         throw new CommandExecutionError(
-            `Empty response from Douyin API (${method} ${url})`,
+            `Empty response from Douyin API`,
             'The endpoint may have been retired or may now require signed parameters.',
         );
     }
     if (Array.isArray(result) || typeof result !== 'object') {
-        throw new CommandExecutionError(`Malformed response from Douyin API (${method} ${url})`);
+        throw new CommandExecutionError(`Malformed response from Douyin API`);
     }
     if (result && typeof result === 'object' && 'status_code' in result) {
         const code = result.status_code;
         if (code !== 0 && code !== undefined) {
             const msg = result.status_msg ?? result.message ?? 'unknown error';
             if (isAuthLikeError(code, msg)) {
-                throw new AuthRequiredError('douyin', `Douyin API auth/permission error ${code} at ${method} ${url}: ${msg}`);
+                throw new AuthRequiredError('douyin', `Douyin API auth/permission error ${code}`);
             }
-            throw new CommandExecutionError(`Douyin API error ${code} at ${method} ${url}: ${msg}`);
+            throw new CommandExecutionError(`Douyin API error ${code}`);
         }
     }
     return result;

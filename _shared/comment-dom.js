@@ -1,0 +1,52 @@
+// Serialized into the work tab. Read only the visible comment card's own fields.
+export function commentDOM(work) {
+    const card = '[data-e2e="comment-item"],[data-e2e="comment-level-2"],[data-e2e="comment-reply-item"]';
+    const body = '[data-e2e="comment-content"],[data-e2e="comment-text"],.comment-content';
+    const normalize = value => (value || '').trim().replace(/\s+/gu, ' ');
+    const label = el => normalize(el.innerText || el.getAttribute('aria-label') || el.title);
+    const only = list => list.length === 1 ? list[0] : null;
+    const visible = el => el.getClientRects().length && !el.closest('[hidden],[inert],[aria-hidden="true"]') &&
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const all = (parent, selector) => Array.from(parent.querySelectorAll(selector)).filter(visible);
+    const rows = () => all(document, card);
+    const own = (row, selector) => all(row, selector).filter(el => el.closest(card) === row);
+    const belongs = el => {
+        for (let item = el; item; item = item.parentElement) {
+            if (item.dataset.awemeId && item.dataset.awemeId !== work) return false;
+        }
+        return true;
+    };
+    const profile = link => /^https:\/\/www\.douyin\.com\/user\/(MS4wLjABAAAA[\w-]{8,180}|self)\/?$/
+        .exec(link.href.split(/[?#]/)[0])?.[1] || '';
+    function cid(row) {
+        const values = [row.dataset.cid, row.dataset.commentId, row.id].filter(Boolean)
+            .map(s => /^(?:comment[-_]?)?(\d{10,25})$/.exec(s)?.[1]).filter(Boolean);
+        return only([...new Set(values)]) || '';
+    }
+    function parent(row) {
+        let ancestor = row.parentElement?.closest(card);
+        while (ancestor?.parentElement?.closest(card)) ancestor = ancestor.parentElement.closest(card);
+        return ancestor || null;
+    }
+    function identity(row) {
+        const links = own(row, 'a[href*="/user/"]').filter(a => !a.closest(body));
+        const ids = new Set(links.map(profile));
+        const names = new Set(links.map(label).filter(Boolean));
+        return { sec_uid: only([...ids]) || '', nickname: only([...names]) || '' };
+    }
+    function content(row) {
+        const field = only(own(row, body));
+        if (field) return field.innerText.trim();
+        const lines = row.innerText.split('\n').map(normalize).filter(Boolean);
+        const start = lines.findIndex(value => /^(?:…|\.\.\.)$/.test(value));
+        const end = lines.findIndex((value, i) => i > start &&
+            /^(?:刚刚|昨天|前天|\d+\s*(?:秒|小时|分钟|天|周|个月|月|年)前|(?:\d{4}-)?\d{1,2}-\d{1,2})(?:[ ·]|$)/.test(value));
+        return start > 0 && end > start ? lines.slice(start + 1, end).join(' ') : '';
+    }
+    const restricted = () => location.origin !== 'https://www.douyin.com' ||
+        new URLSearchParams(location.search).has('modal_id') ||
+        !['/video/' + work, '/note/' + work].includes(location.pathname.replace(/\/$/, '')) ||
+        all(document, '#login-btn,.login-modal,.login-container,[class*="login-mask"],iframe[src*="captcha"]').length ||
+        /验证码中间页|请完成安全验证|拖动滑块|安全校验|请先登录|请登录后|操作太频繁|访问频次异常|无法评论|评论已关闭/.test(document.title + ' ' + document.body.innerText);
+    return { card, body, normalize, label, only, all, own, rows, belongs, profile, cid, parent, identity, content, restricted };
+}

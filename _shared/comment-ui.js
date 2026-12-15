@@ -1,118 +1,201 @@
-import { AuthRequiredError, CommandExecutionError } from '@jackwener/opencli/errors';
+import { randomUUID } from 'node:crypto';
+import { ArgumentError, CommandExecutionError } from '@jackwener/opencli/errors';
+import { parseAwemeId, parseCommentId, SEC_UID_PATTERN } from './normalize.js';
+import { commentDOM } from './comment-dom.js';
 
-/**
- * UI-automation helpers for posting comments through the logged-in browser.
- *
- * The /aweme/v1/web/comment/create/ write endpoint requires SPA-computed
- * a_bogus signing (same blocker documented by the built-in search command),
- * so — matching upstream's tiktok comment adapter — we drive the live
- * comment box instead: focus the contenteditable, inject text via
- * execCommand, click 发布, then verify the comment actually rendered.
- *
- * All selectors are pinned to data-e2e hooks where available with text
- * fallbacks; every missing element raises a typed error instead of
- * returning a fake success row.
- */
-
-const RATE_LIMIT_PATTERN = /频繁|稍后再试|太快|请休息|操作过快/;
-
-export const VIDEO_URL_PREFIX = 'https://www.douyin.com/video/';
-
-export async function waitFor(page, predicateJs, timeoutMs) {
-    return Boolean(await page.evaluate(`(() => {
-      const started = Date.now();
-      return new Promise((resolve) => {
-        const timer = setInterval(() => {
-          let ok = false;
-          try { ok = Boolean(${predicateJs}); } catch { ok = false; }
-          if (ok) { clearInterval(timer); resolve(true); return; }
-          if (Date.now() - started >= ${timeoutMs}) { clearInterval(timer); resolve(false); }
-        }, 400);
-      });
-    })()`));
+function checkedTarget(page, args, reply) {
+    if (!['senderId', 'evaluateOnce', 'submitOnce'].every(key => typeof page?.[key] === 'function')) {
+        throw new ArgumentError('This action requires a confirmed, single-use work tab');
+    }
+    const { video, work_id, url, text, sender, uid, comment_id, original, parent_id = '' } = args;
+    if (typeof video !== 'string' || parseAwemeId(video) !== work_id ||
+        !['video', 'note'].some(route => url === 'https://www.douyin.com/' + route + '/' + work_id) ||
+        typeof sender !== 'string' || !SEC_UID_PATTERN.test(sender) || sender.length > 192 ||
+        typeof text !== 'string' || !text || text.trim() !== text || text.length > 300 ||
+        /[\x00-\x09\x0b-\x1f\ud800-\udfff]/u.test(text)) {
+        throw new ArgumentError('Invalid confirmed work, sender or text');
+    }
+    const target = { work_id, url, text, sender };
+    if (!reply) {
+        if (comment_id || parent_id || uid || original) throw new ArgumentError('Unexpected reply target');
+        return target;
+    }
+    if (typeof parent_id !== 'string' || parseCommentId(comment_id) !== comment_id || typeof uid !== 'string' || !SEC_UID_PATTERN.test(uid) || uid === sender ||
+        typeof original !== 'string' || !original.trim() ||
+        (parent_id && (parseCommentId(parent_id) !== parent_id || parent_id === comment_id))) {
+        throw new ArgumentError('Invalid confirmed reply target');
+    }
+    return { ...target, uid, comment_id, original, parent_id };
 }
 
-export function assertNoRateLimit(bodyText) {
-    if (RATE_LIMIT_PATTERN.test(String(bodyText ?? ''))) {
-        throw new CommandExecutionError('Douyin shows a rate-limit message (posting too fast). Wait a few minutes before retrying.');
+// A private tab is prepared once. Keep only element references until the bridge
+// grants a single submission. A new document, replaced row or edited draft fails closed.
+async function compose(target, key, commit, helpers) {
+    const { sender, text, url, uid, original, comment_id, parent_id } = target;
+    const { all, own, only, card, body, normalize, label, profile, identity, cid,
+        content, rows, parent, belongs, restricted } = helpers(target.work_id);
+    const pause = () => new Promise(resolve => setTimeout(resolve, 160));
+    const stop = reason => ({ status: 'manual', reason });
+    const forms = () => all(document, '.comment-input-inner-container,[data-e2e="comment-input"]');
+    const enabled = el => el && !el.closest('a,form,:disabled,[aria-disabled="true"],[readonly],.disabled,.gray');
+    const value = input => input.isContentEditable ? input.innerText : input.value;
+    const inputSelector = '[contenteditable="true"],textarea,input[type="text"]';
+    const ownText = () => rows().some(row => identity(row).sec_uid === sender && normalize(content(row)) === normalize(text));
+
+    function account() {
+        const nav = 'nav,aside,header,[role="navigation"],[data-e2e*="nav"],[data-e2e*="sidebar"],.side-bar,.sidebar,.side-content,.channel-list,.side-bar-component';
+        const links = all(document, 'a[href*="/user/"]').filter(a => a.closest(nav) && /^(我|我的|我的主页|个人主页|Me|Profile)$/i.test(label(a)));
+        return links.length && links.every(link => ['self', sender].includes(profile(link)));
     }
+    const valid = () => !restricted() && location.origin + location.pathname.replace(/\/$/, '') === url && account();
+
+    function exactRow() {
+        const row = only(rows().filter(item => cid(item) === comment_id));
+        if (!row || !belongs(row) || identity(row).sec_uid !== uid || normalize(content(row)) !== normalize(original)) return null;
+        const root = parent(row);
+        if (!parent_id) return !root && row.dataset.e2e === 'comment-item' ? row : null;
+        return root && cid(root) === parent_id && rows().filter(item => cid(item) === parent_id).length === 1 ? row : null;
+    }
+
+    function active(row) {
+        const items = forms();
+        const inline = row && items.filter(form => form.closest(card) === row);
+        const form = only(inline?.length ? inline : items);
+        if (!form || !belongs(form) || form.closest('a,form') || (form.closest(card) && form.closest(card) !== row)) return null;
+        const input = only(all(form, inputSelector));
+        return enabled(input) && belongs(input) ? { form, input } : null;
+    }
+
+    function attachment(form) {
+        return [...form.querySelectorAll('input[type="file"]')].some(item => item.files.length) ||
+            all(form, 'img,video,[data-attachment],[contenteditable="false"]').length > 0;
+    }
+    function mode({ form, input }, row, retained = false) {
+        const marks = [form, ...all(form, '[data-reply-to],[data-reply-to-id],[data-reply-comment-id]')];
+        const ids = marks.flatMap(el => [el.dataset.replyTo, el.dataset.replyToId, el.dataset.replyCommentId]).filter(Boolean);
+        const labels = [input.placeholder, input.dataset.placeholder, input.getAttribute('aria-label'),
+            ...all(form, '.reply-to,.reply-target,[data-e2e="reply-target"],.public-DraftEditorPlaceholder-inner').map(label)]
+            .map(normalize).filter(s => /^回复/.test(s));
+        if (!row) return !ids.length && !labels.length;
+        if (ids.some(id => id !== comment_id)) return false;
+        const name = identity(row).nickname;
+        if (labels.some(s => !name || s.replace(/^回复\s*@?\s*/, '').replace(/\s*[：:]$/, '') !== name)) return false;
+        return ids.length || (form.closest(card) === row && (labels.length || retained));
+    }
+    function clean(form) {
+        if (attachment(form) || !belongs(form)) return false;
+        const inputs = all(form, inputSelector);
+        if (inputs.length > 1) return false;
+        const [input] = inputs;
+        if (input && value(input).trim()) return false;
+        return mode({ form, input: input || form }, null);
+    }
+
+    function folded() {
+        if (!forms().length) return only(all(document, '[data-e2e="comment-icon"]'));
+        const form = only(forms());
+        if (!form?.matches('.comment-input-inner-container') || !only(all(form, ':scope > .commentInput-right-ct'))) return null;
+        if (all(form, inputSelector).length) return null;
+        return only(all(form, ':scope > div:not(.commentInput-right-ct) > span')
+            .filter(el => !el.children.length && label(el) === '留下你的精彩评论吧'));
+    }
+    function replyControl(row) {
+        return only(own(row, 'button,[role="button"],span,div').filter(el =>
+            !el.children.length && label(el) === '回复' && !el.closest(body) && enabled(el) && belongs(el)));
+    }
+    function enter(input) {
+        input.focus();
+        if (document.activeElement !== input || value(input).trim()) return false;
+        if (input.isContentEditable && input.classList.contains('public-DraftEditor-content')) {
+            const clipboardData = new DataTransfer();
+            clipboardData.setData('text/plain', text);
+            input.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+        } else if (input.isContentEditable) {
+            return document.execCommand('insertText', false, text);
+        } else {
+            const prototype = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            Object.getOwnPropertyDescriptor(prototype, 'value').set.call(input, text);
+            input.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: text, bubbles: true }));
+        }
+        return true;
+    }
+    function arrows(form) {
+        const arrow = 'M17.5 30C23.851 30 29 24.851 29 18.5S23.851 7 17.5 7 6 12.149 6 18.5 11.149 30 17.5 30zm-5.16-13.883';
+        return all(form, ':scope > .commentInput-right-ct > div > span:last-child > svg[viewBox="0 0 36 36"] path[d^="' + arrow + '"]')
+            .map(path => path.closest('span'));
+    }
+    function submit(form, hidden) {
+        const options = all(form, 'button,[role="button"],[data-e2e="comment-send"]')
+            .filter(el => el.dataset.e2e === 'comment-send' || /^(发布|发送)$/.test(label(el)));
+        const icons = arrows(form);
+        if (icons.length) return hidden && !options.length ? only(icons) : null;
+        if (options.length || form.closest(card)) return only(options);
+        return only(all(document, '[data-e2e="comment-send"]').filter(el => !el.closest(card)));
+    }
+    function ready(state) {
+        const { row, form, input, button, hidden, index } = state;
+        if (!valid() || ownText() || attachment(form)) return false;
+        if (row && (exactRow() !== row || rows().indexOf(row) !== index)) return false;
+        const current = active(row);
+        return current?.input === input && current.form === form && value(input) === text &&
+            mode(current, row, true) && enabled(button) && belongs(button) && submit(form, hidden) === button;
+    }
+    if (commit) {
+        const state = window[key];
+        delete window[key];
+        if (!state || !ready(state)) return stop('editor');
+        const prior = rows().map(cid).filter(Boolean);
+        const clickedAt = Date.now();
+        state.button.click();
+        return { status: 'unknown', reason: 'unconfirmed', clickedAt, prior };
+    }
+    for (let i = 0; i < 12 && !valid(); i++) {
+        if (restricted()) return stop('restricted');
+        await pause();
+    }
+    if (!valid()) return stop('target');
+    if (ownText()) return stop('duplicate');
+    const row = comment_id ? exactRow() : null;
+    if (comment_id && !row) return stop('target');
+    const index = row && rows().indexOf(row);
+    if (forms().length > 1 || !forms().every(clean)) return stop('editor');
+    if (row || !active(null)) {
+        const control = row ? replyControl(row) : folded();
+        if (!enabled(control) || !belongs(control) || !valid()) return stop('editor');
+        control.click();
+    }
+    let current;
+    for (let i = 0; i < 12; i++) {
+        if (!valid() || (row && exactRow() !== row)) return stop('target');
+        current = active(row);
+        if (current && mode(current, row)) break;
+        await pause();
+    }
+    if (!current || !mode(current, row) || attachment(current.form) || value(current.input).trim()) return stop('editor');
+    const hidden = !arrows(current.form).length;
+    if (!enter(current.input)) return stop('editor');
+    await pause();
+    const state = { ...current, row, index, hidden, button: submit(current.form, hidden) };
+    if (!ready(state)) return stop('editor');
+    Object.defineProperty(window, key, { value: state, configurable: true });
+    setTimeout(() => { delete window[key]; }, 5000);
+    return { status: 'prepared' };
 }
 
-/** Open the video page and make sure the comment panel is usable. */
-export async function openVideoCommentPanel(page, awemeId) {
-    await page.goto(`${VIDEO_URL_PREFIX}${awemeId}`);
-    const loggedIn = await waitFor(page, `!/请登录|扫码登录/.test((document.body?.innerText || '').slice(0, 1500))`, 4000);
-    if (!loggedIn) {
-        throw new AuthRequiredError('www.douyin.com', 'The video page shows a login gate; log into www.douyin.com in the bound Chrome profile.');
-    }
-    // Expand the comment panel when the page renders it collapsed.
-    await page.evaluate(`(() => {
-      const icon = document.querySelector('[data-e2e="comment-icon"]');
-      if (icon) {
-        const btn = icon.closest('button') || icon.closest('[role="button"]') || icon;
-        btn.click();
-      }
-    })()`);
-    const inputReady = await waitFor(page, `Boolean(
-      document.querySelector('[data-e2e="comment-input"] [contenteditable="true"]')
-      || document.querySelector('[data-e2e="comment-input"] input, [data-e2e="comment-input"] textarea')
-    )`, 10000);
-    if (!inputReady) {
-        throw new CommandExecutionError(
-            'Comment input not found on the video page',
-            'The page may still be loading, comments may be disabled for this video, or site markup may have changed.',
-        );
-    }
+function unwrap(value) {
+    return value?.session ? value.data : value;
 }
 
-/**
- * Inject text into the comment input and submit it.
- * Verification: the comment list renders the exact text within the timeout.
- * A timeout does NOT prove server-side rejection — Douyin may have accepted
- * the comment while our verification timed out; the error text says so.
- */
-export async function postCommentText(page, text, { verifyTimeoutMs = 10000 } = {}) {
-    const beforeBody = String(await page.evaluate('() => (document.querySelector(\'[data-e2e="comment-list"]\')?.innerText || "")'));
-    const injected = await page.evaluate(`(() => {
-      const input = document.querySelector('[data-e2e="comment-input"] [contenteditable="true"]')
-        || document.querySelector('[data-e2e="comment-input"] input, [data-e2e="comment-input"] textarea');
-      if (!input) return 'INPUT_NOT_FOUND';
-      input.focus();
-      if (input.isContentEditable) {
-        document.execCommand('insertText', false, ${JSON.stringify(text)});
-      } else {
-        input.value = ${JSON.stringify(text)};
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      return 'OK';
-    })()`);
-    if (injected !== 'OK') {
-        throw new CommandExecutionError('Comment input disappeared before text could be entered');
-    }
-    const sendReady = await waitFor(page, `(() => {
-      const btn = document.querySelector('[data-e2e="comment-send"]')
-        || Array.from(document.querySelectorAll('button')).find((el) => ['发布', '发送'].includes((el.textContent || '').trim()));
-      if (!btn) return false;
-      const disabled = btn.disabled || btn.getAttribute('aria-disabled') === 'true';
-      return !disabled;
-    })()`, 5000);
-    if (!sendReady) {
-        assertNoRateLimit(await page.evaluate('() => document.body?.innerText || ""'));
-        throw new CommandExecutionError('The 发布 button never became enabled (text not registered by the input handler or selectors changed)');
-    }
-    await page.evaluate(`(() => {
-      const btn = document.querySelector('[data-e2e="comment-send"]')
-        || Array.from(document.querySelectorAll('button')).find((el) => ['发布', '发送'].includes((el.textContent || '').trim()));
-      btn.click();
-    })()`);
-    const appeared = await waitFor(page, `(document.querySelector('[data-e2e="comment-list"]')?.innerText || '').includes(${JSON.stringify(text)})`, verifyTimeoutMs);
-    if (!appeared) {
-        assertNoRateLimit(await page.evaluate('() => (document.querySelector(\'[data-e2e="comment-list"]\')?.innerText || "")'));
-        const changed = (await page.evaluate('() => (document.querySelector(\'[data-e2e="comment-list"]\')?.innerText || "")')) !== beforeBody;
-        throw new CommandExecutionError(
-            changed
-                ? 'The comment list changed but the posted text was not verified within the timeout — the comment may have been accepted; check with `opencli douyin comments` before retrying.'
-                : 'No visible change in the comment list after clicking 发布 — the post likely failed (login, rate limit, or selectors changed). Verify with `opencli douyin comments` before retrying.',
-        );
-    }
+export async function executeComment(page, args, reply) {
+    const target = checkedTarget(page, args, reply);
+    const key = randomUUID();
+    const expression = commit => `(${compose})(${JSON.stringify(target)},${JSON.stringify(key)},${commit},${commentDOM})`;
+    if (await page.senderId() !== target.sender) return [{ status: 'manual', reason: 'target' }];
+    const result = unwrap(await page.evaluateOnce(expression(false)));
+    if (result?.status === 'manual') return [result];
+    if (result?.status !== 'prepared') throw new CommandExecutionError('Unconfirmed editor preflight');
+    if (await page.senderId() !== target.sender) return [{ status: 'manual', reason: 'target' }];
+    const receipt = unwrap(await page.submitOnce(expression(true)));
+    if (!['manual', 'unknown'].includes(receipt?.status)) throw new CommandExecutionError('Missing submission evidence');
+    return [receipt];
 }

@@ -11,6 +11,7 @@
  *    settings; an empty result with status 0 usually means the list is
  *    private, not that you never liked anything.
  */
+import { nextCursor } from './_shared/precise.js';
 import { cli, Strategy } from '@jackwener/opencli/registry';
 import { CommandExecutionError } from '@jackwener/opencli/errors';
 import { browserFetch } from './_shared/browser-fetch.js';
@@ -41,7 +42,8 @@ cli({
         }
         const rows = [];
         const seen = new Set();
-        let cursor = 0;
+        const visited = new Set(['0']);
+        let cursor = '0';
         for (let hop = 0; hop < MAX_HOPS; hop += 1) {
             const params = new URLSearchParams({
                 sec_user_id: self.sec_uid,
@@ -61,8 +63,8 @@ cli({
                 if (rows.length >= limit) return rows;
             }
             if (!data?.has_more) break;
-            const next = Number(data.max_cursor ?? data.cursor);
-            if (!Number.isFinite(next) || next === cursor) break;
+            const next = nextCursor(data.max_cursor ?? data.cursor, visited);
+            if (!next) break;
             cursor = next;
         }
         return rows;
