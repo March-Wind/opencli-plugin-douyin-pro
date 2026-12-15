@@ -21,6 +21,10 @@ export function commentDOM(work) {
     function cid(row) {
         const values = [row.dataset.cid, row.dataset.commentId, row.id].filter(Boolean)
             .map(s => /^(?:comment[-_]?)?(\d{10,25})$/.exec(s)?.[1]).filter(Boolean);
+        for (const tip of row.querySelectorAll('div[id^="tooltip_"]')) {
+            const id = /^tooltip_([1-9]\d{9,24})$/.exec(tip.id)?.[1];
+            if (id && tip.closest(card) === row) values.push(id);
+        }
         return only([...new Set(values)]) || '';
     }
     function parent(row) {

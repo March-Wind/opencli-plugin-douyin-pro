@@ -107,3 +107,17 @@ test('a wrong sender cannot trigger input or submission', async()=>{
     });
     assert.equal(result.status,'manual');
 });
+
+test('a card may expose its exact comment ID in its own tooltip, never a child card',async()=>{
+    const {commentDOM}=await import('./comment-dom.js');
+    const card={dataset:{},querySelectorAll:()=>[tip,nested]};
+    const tip={id:'tooltip_'+ids[0],closest:()=>card};
+    const nested={id:'tooltip_'+ids[1],closest:()=>({})};
+    const {cid}=commentDOM(video);
+    assert.equal(cid(card),ids[0]);
+    card.dataset.cid=ids[1];
+    assert.equal(cid(card),'');
+    delete card.dataset.cid;
+    tip.id='tooltip_'+ids[0]+'_suffix';
+    assert.equal(cid(card),'');
+});

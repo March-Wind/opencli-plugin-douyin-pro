@@ -154,6 +154,19 @@ async function compose(target, key, commit, helpers) {
         await pause();
     }
     if (!valid()) return stop('target');
+    // Some work pages mount the first five rows only. Scroll the comments,
+    // never a navigation control, and stop once the requested ID is present.
+    for (let hop = 0; comment_id && hop < 5; hop++) {
+        const list = rows();
+        if (list.some(item => cid(item) === comment_id)) break;
+        if (forms().length > 1 || !forms().every(clean)) return stop('editor');
+        const last = list.at(-1);
+        if (!last || !belongs(last)) break;
+        last.scrollIntoView({ block: 'start' });
+        for (let wait = 0; wait < 5 && rows().at(-1) === last; wait++) await pause();
+        if (!valid()) return stop('target');
+        if (rows().at(-1) === last) break;
+    }
     if (ownText()) return stop('duplicate');
     const row = comment_id ? exactRow() : null;
     if (comment_id && !row) return stop('target');
