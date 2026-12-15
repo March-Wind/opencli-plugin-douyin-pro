@@ -149,7 +149,7 @@ async function compose(target, key, commit, helpers) {
         state.button.click();
         return { status: 'unknown', reason: 'unconfirmed', clickedAt, prior };
     }
-    for (let i = 0; i < 12 && !valid(); i++) {
+    for (let i = 0; i < 18 && (!valid() || (comment_id && !rows().length)); i++) {
         if (restricted()) return stop('restricted');
         await pause();
     }
@@ -163,7 +163,7 @@ async function compose(target, key, commit, helpers) {
         const last = list.at(-1);
         if (!last || !belongs(last)) break;
         last.scrollIntoView({ block: 'start' });
-        for (let wait = 0; wait < 5 && rows().at(-1) === last; wait++) await pause();
+        for (let wait = 0; wait < 8 && rows().at(-1) === last; wait++) await pause();
         if (!valid()) return stop('target');
         if (rows().at(-1) === last) break;
     }
