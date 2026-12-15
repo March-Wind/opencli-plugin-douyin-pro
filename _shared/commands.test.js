@@ -121,3 +121,25 @@ test('a card may expose its exact comment ID in its own tooltip, never a child c
     tip.id='tooltip_'+ids[0]+'_suffix';
     assert.equal(cid(card),'');
 });
+
+test('a host offering a native click gets exactly one bound plan without a fallback',async()=>{
+    const sender='MS4wLjABAAAAfictional01';
+    let clicks=0;
+    const page={
+        senderId:async()=>sender,
+        evaluateOnce:async()=>({status:'prepared'}),
+        submitOnce:assert.fail,
+        async clickOnce({prepare,selector,readback}){
+            clicks++;
+            const [,key]=selector.match(/^\[data-xunke-send="([a-f0-9-]{36})"\]$/);
+            assert.ok(prepare.includes(key));
+            assert.equal(readback,'window["'+key+'"]()');
+            return {status:'manual',reason:'editor'};
+        },
+    };
+    const [result]=await command('comment-post').func(page,{
+        video,work_id:video,url:'https://www.douyin.com/video/'+video,text:'test',sender,
+    });
+    assert.equal(clicks,1);
+    assert.equal(result.status,'manual');
+});

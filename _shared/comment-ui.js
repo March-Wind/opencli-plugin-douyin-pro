@@ -140,11 +140,59 @@ async function compose(target, key, commit, helpers) {
         return current?.input === input && current.form === form && value(input) === text &&
             mode(current, row, true) && enabled(button) && belongs(button) && submit(form, hidden) === button;
     }
+    // The host can perform a real browser click. Guard the exact control until
+    // dispatch and expose only a read-only observation to subsequent calls.
+    function arm(state, prior) {
+        const { button, input } = state;
+        const selector = '[data-xunke-send="' + key + '"]';
+        const visible = () => {
+            const r = button.getBoundingClientRect();
+            return !document.hidden && button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+        };
+        button.scrollIntoView({ block: 'center', behavior: 'instant' });
+        if (!visible() || !ready(state) || document.querySelector(selector)) return stop('editor');
+        const handler = new AbortController();
+        const sequence = ['pointerdown','mousedown','pointerup','mouseup','click'];
+        let step = 0, clickedAt = 0, changed = false;
+        function capture(event) {
+            let allowed = false;
+            try {
+                if (changed || event.type !== sequence[step] || !event.isTrusted || event.button !== 0 ||
+                    !event.composedPath().includes(button) || button.dataset.xunkeSend !== key ||
+                    document.querySelectorAll(selector).length !== 1 || !visible() || !ready(state)) return;
+                if (event.type === 'click') {
+                    prior.push(...rows().map(cid).filter(Boolean));
+                    clickedAt = Date.now();
+                }
+                step++;
+                allowed = true;
+            } finally {
+                if (!allowed) {
+                    changed = true;
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                }
+            }
+        }
+        button.dataset.xunkeSend = key;
+        for (const type of sequence) window.addEventListener(type, capture, { capture: true, signal: handler.signal });
+        window[key] = () => ({
+            trustedClick: !!clickedAt && !changed, clickedAt, prior: [...new Set(prior)],
+            cleared: input.isConnected && !value(input).trim(), restricted: restricted(),
+        });
+        setTimeout(() => {
+            handler.abort();
+            if (button.dataset.xunkeSend === key) delete button.dataset.xunkeSend;
+        }, 5000);
+        setTimeout(() => { delete window[key]; }, 25000);
+        return { status: 'ready' };
+    }
     if (commit) {
         const state = window[key];
         delete window[key];
         if (!state || !ready(state)) return stop('editor');
         const prior = rows().map(cid).filter(Boolean);
+        if (commit === 'arm') return arm(state, prior);
         const clickedAt = Date.now();
         state.button.click();
         return { status: 'unknown', reason: 'unconfirmed', clickedAt, prior };
@@ -191,7 +239,7 @@ async function compose(target, key, commit, helpers) {
     const state = { ...current, row, index, hidden, button: submit(current.form, hidden) };
     if (!ready(state)) return stop('editor');
     Object.defineProperty(window, key, { value: state, configurable: true });
-    setTimeout(() => { delete window[key]; }, 5000);
+    setTimeout(() => { if (window[key] === state) delete window[key]; }, 15000);
     return { status: 'prepared' };
 }
 
@@ -208,7 +256,11 @@ export async function executeComment(page, args, reply) {
     if (result?.status === 'manual') return [result];
     if (result?.status !== 'prepared') throw new CommandExecutionError('Unconfirmed editor preflight');
     if (await page.senderId() !== target.sender) return [{ status: 'manual', reason: 'target' }];
-    const receipt = unwrap(await page.submitOnce(expression(true)));
+    const receipt = unwrap(typeof page.clickOnce === 'function' ? await page.clickOnce({
+        prepare: expression("'arm'"),
+        selector: '[data-xunke-send="' + key + '"]',
+        readback: 'window["' + key + '"]()',
+    }) : await page.submitOnce(expression(true)));
     if (!['manual', 'unknown'].includes(receipt?.status)) throw new CommandExecutionError('Missing submission evidence');
     return [receipt];
 }
