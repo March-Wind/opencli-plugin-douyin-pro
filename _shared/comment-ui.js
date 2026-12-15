@@ -178,7 +178,9 @@ async function compose(target, key, commit, helpers) {
         for (const type of sequence) window.addEventListener(type, capture, { capture: true, signal: handler.signal });
         window[key] = () => ({
             trustedClick: !!clickedAt && !changed, clickedAt, prior: [...new Set(prior)],
-            cleared: input.isConnected && !value(input).trim(), restricted: restricted(),
+            // A rich editor can become readonly while the request is in flight.
+            // Missing editor state never implies the draft was cleared.
+            cleared: input.isConnected && value(input)?.trim() === '', restricted: !!restricted(),
         });
         setTimeout(() => {
             handler.abort();
