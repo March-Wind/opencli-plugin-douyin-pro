@@ -51,6 +51,7 @@ async function page({target, prepare, commit}, mode) {
         row.querySelector('button').onclick = () => {
             chosen.push(row.dataset.cid);
             editor.dataset.replyTo = row.dataset.cid;
+            if (mode.startsWith('author-')) input.placeholder='回复@同名作者：';
         };
         node.append(row);
         return row;
@@ -86,6 +87,13 @@ async function page({target, prepare, commit}, mode) {
                 return;
             }
             const child=add(root,comment_id,true);
+            if (mode.startsWith('author-')) {
+                const user=child.querySelector('a');
+                user.innerHTML='<span>同名作者</span><div>作者</div>';
+                if (mode==='author-plain') user.textContent='同名作者';
+                if (mode==='author-other') user.lastElementChild.textContent='其他';
+                if (mode==='author-extra') user.append('另一个昵称');
+            }
             if (mode==='cross') child.dataset.rootId='7123456789000000044';
             if (mode==='duplicate') add(root,comment_id,true);
             if (mode==='conflict') child.querySelector('a').href=base+sender;
@@ -108,7 +116,7 @@ async function page({target, prepare, commit}, mode) {
 }
 
 test('reveal only the bound root and child before the single submission', {skip:!chrome}, async t => {
-    const modes=['ok','ambiguous-root','ambiguous-control','other-work','stalled','draft','switch','cross','duplicate','conflict','lost'];
+    const modes=['ok','author-badge','author-other','author-plain','author-extra','ambiguous-root','ambiguous-control','other-work','stalled','draft','switch','cross','duplicate','conflict','lost'];
     const cases=[];
     for (const layout of ['video','note']) cases.push(await scripts(layout));
     const profile=mkdtempSync(join(tmpdir(),'deep-reply-'));
@@ -128,8 +136,8 @@ test('reveal only the bound root and child before the single submission', {skip:
             await t.test(layout+' '+mode,()=>{
                 const expanded=['ambiguous-root','ambiguous-control','other-work'].includes(mode) ? 0 :
                     ['stalled','draft','switch'].includes(mode) ? 1 : 2;
-                const chosen=['ok','lost'].includes(mode)?[job.comment_id]:[];
-                assert.deepEqual(actual,{sent:Number(mode==='ok'),expanded,scrolled:7,chosen,wrong:0});
+                const chosen=(mode.startsWith('author-')||['ok','lost'].includes(mode))?[job.comment_id]:[];
+                assert.deepEqual(actual,{sent:Number(['ok','author-badge','author-plain'].includes(mode)),expanded,scrolled:7,chosen,wrong:0});
             });
         }
     } finally {

@@ -32,10 +32,19 @@ export function commentDOM(work) {
         while (ancestor?.parentElement?.closest(card)) ancestor = ancestor.parentElement.closest(card);
         return ancestor || null;
     }
+    // The author's profile link may include a separate badge. Reply editors
+    // quote only the visible name. Never strip a suffix from a plain nickname.
+    function nickname(link) {
+        const [name, badge] = link.children;
+        if (link.children.length === 2 && name.localName === 'span' && badge.localName === 'div' &&
+            visible(name) && visible(badge) && !badge.children.length && label(badge) === '作者' &&
+            label(link) === normalize(label(name) + ' 作者')) return label(name);
+        return label(link);
+    }
     function identity(row) {
         const links = own(row, 'a[href*="/user/"]').filter(a => !a.closest(body));
         const ids = new Set(links.map(profile));
-        const names = new Set(links.map(label).filter(Boolean));
+        const names = new Set(links.map(nickname).filter(Boolean));
         return { sec_uid: only([...ids]) || '', nickname: only([...names]) || '' };
     }
     // innerText drops inline emoji. Preserve their position and never infer
