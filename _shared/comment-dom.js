@@ -38,14 +38,41 @@ export function commentDOM(work) {
         const names = new Set(links.map(label).filter(Boolean));
         return { sec_uid: only([...ids]) || '', nickname: only([...names]) || '' };
     }
+    // innerText drops inline emoji. Preserve their position and never infer
+    // a missing label from the expected quote or from another comment.
+    const unknownImage = '\u0000';
+    const menu = /^(?:…|\.\.\.)$/;
+    function rendered(node, unmarked = false) {
+        if (node.nodeType === 3) return node.data;
+        if (node.nodeType !== 1 || node.matches(card)) return '';
+        if (!visible(node)) {
+            // On unmarked cards the overflow menu is transparent until hover.
+            // Treat only its layout marker as a boundary, never as body text.
+            const separator = unmarked && node.getClientRects().length &&
+                node.checkVisibility({ visibilityProperty: true }) && menu.test(normalize(node.innerText));
+            return separator ? '\n…\n' : '';
+        }
+        if (node.localName === 'br') return '\n';
+        if (node.localName === 'img') {
+            return /^\[[^\[\]\s]{1,40}\]$/u.test(node.alt) ? node.alt : unknownImage;
+        }
+        const text = Array.from(node.childNodes, child => rendered(child, unmarked)).join('');
+        const block = /^(block|flex|grid|list-item|table-row)$/.test(getComputedStyle(node).display);
+        return block ? '\n' + text + '\n' : text;
+    }
+    function quote(text) {
+        return text.includes(unknownImage) ? '' : text.trim();
+    }
     function content(row) {
-        const field = only(own(row, body));
-        if (field) return field.innerText.trim();
-        const lines = row.innerText.split('\n').map(normalize).filter(Boolean);
-        const start = lines.findIndex(value => /^(?:…|\.\.\.)$/.test(value));
+        const fields = own(row, body);
+        if (fields.length > 1) return '';
+        if (fields.length) return quote(rendered(fields[0]));
+        const text = Array.from(row.childNodes, child => rendered(child, true)).join('');
+        const lines = text.split('\n').map(normalize).filter(Boolean);
+        const start = lines.findIndex(value => menu.test(value));
         const end = lines.findIndex((value, i) => i > start &&
             /^(?:刚刚|昨天|前天|\d+\s*(?:秒|小时|分钟|天|周|个月|月|年)前|(?:\d{4}-)?\d{1,2}-\d{1,2})(?:[ ·]|$)/.test(value));
-        return start > 0 && end > start ? lines.slice(start + 1, end).join(' ') : '';
+        return start > 0 && end > start ? quote(lines.slice(start + 1, end).join(' ')) : '';
     }
     const restricted = () => location.origin !== 'https://www.douyin.com' ||
         new URLSearchParams(location.search).has('modal_id') ||
