@@ -4,7 +4,9 @@ import { parseAwemeId, parseCommentId, SEC_UID_PATTERN } from './normalize.js';
 import { commentDOM } from './comment-dom.js';
 
 function checkedTarget(page, args, reply) {
-    if (!['senderId', 'evaluateOnce', 'submitOnce'].every(key => typeof page?.[key] === 'function')) {
+    const native = page?.insertOnce !== undefined;
+    const required = native ? ['senderId', 'insertOnce', 'clickOnce'] : ['senderId', 'evaluateOnce', 'submitOnce'];
+    if (!required.every(key => typeof page?.[key] === 'function')) {
         throw new ArgumentError('This action requires a confirmed, single-use work tab');
     }
     const { video, work_id, url, text, sender, uid, comment_id, original, parent_id = '' } = args;
@@ -12,7 +14,8 @@ function checkedTarget(page, args, reply) {
         !['video', 'note'].some(route => url === 'https://www.douyin.com/' + route + '/' + work_id) ||
         typeof sender !== 'string' || !SEC_UID_PATTERN.test(sender) || sender.length > 192 ||
         typeof text !== 'string' || !text || text.trim() !== text || text.length > 300 ||
-        /[\x00-\x09\x0b-\x1f\ud800-\udfff]/u.test(text)) {
+        /[\x00-\x09\x0b-\x1f\ud800-\udfff]/u.test(text) ||
+        (native && /[\n\x7f-\x9f\u2028\u2029]/u.test(text))) {
         throw new ArgumentError('Invalid confirmed work, sender or text');
     }
     const target = { work_id, url, text, sender };
@@ -62,6 +65,7 @@ async function compose(target, key, commit, helpers) {
         const inline = row && items.filter(form => form.closest(card) === row);
         const form = only(inline?.length ? inline : items);
         if (!form || !belongs(form) || form.closest('a,form') || (form.closest(card) && form.closest(card) !== row)) return null;
+        if (items.some(item => item !== form && (all(item, inputSelector).length || !clean(item)))) return null;
         const input = only(all(form, inputSelector));
         return enabled(input) && belongs(input) ? { form, input } : null;
     }
@@ -70,17 +74,23 @@ async function compose(target, key, commit, helpers) {
         return [...form.querySelectorAll('input[type="file"]')].some(item => item.files.length) ||
             all(form, 'img,video,[data-attachment],[contenteditable="false"]').length > 0;
     }
-    function mode({ form, input }, row, retained = false) {
+    function mode({ form, input }, row, retained) {
         const marks = [form, ...all(form, '[data-reply-to],[data-reply-to-id],[data-reply-comment-id]')];
         const ids = marks.flatMap(el => [el.dataset.replyTo, el.dataset.replyToId, el.dataset.replyCommentId]).filter(Boolean);
-        const labels = [input.placeholder, input.dataset.placeholder, input.getAttribute('aria-label'),
+        const prompts = [input.placeholder, input.dataset.placeholder, input.getAttribute('aria-label'),
             ...all(form, '.reply-to,.reply-target,[data-e2e="reply-target"],.public-DraftEditorPlaceholder-inner').map(label)]
-            .map(normalize).filter(s => /^回复/.test(s));
+            .map(normalize);
+        const labels = prompts.filter(s => /^回复/.test(s));
         if (!row) return !ids.length && !labels.length;
+        if (prompts.some(s => /^(?:留下你的精彩评论|说点什么|发表评论)/.test(s))) return false;
+        if (retained === 'id' && !ids.length) return false;
         if (ids.some(id => id !== comment_id)) return false;
         const name = identity(row).nickname;
         if (labels.some(s => !name || s.replace(/^回复\s*@?\s*/, '').replace(/\s*[：:]$/, '') !== name)) return false;
-        return ids.length || (form.closest(card) === row && (labels.length || retained));
+        if (ids.length) return 'id';
+        // A DraftJS placeholder may disappear on input. The inline editor must
+        // stay attached to the same row and must never lose an explicit ID.
+        return form.closest(card) === row && (labels.length || retained === 'inline') && 'inline';
     }
     function clean(form) {
         if (attachment(form) || !belongs(form)) return false;
@@ -132,13 +142,94 @@ async function compose(target, key, commit, helpers) {
         if (options.length || form.closest(card)) return only(options);
         return only(all(document, '[data-e2e="comment-send"]').filter(el => !el.closest(card)));
     }
-    function ready(state) {
-        const { row, form, input, button, hidden, index } = state;
+    function bound(state) {
+        const { row, form, input, index, initial } = state;
         if (!valid() || ownText() || attachment(form)) return false;
         if (row && (exactRow() !== row || rows().indexOf(row) !== index)) return false;
         const current = active(row);
-        return current?.input === input && current.form === form && value(input) === text &&
-            mode(current, row, true) && enabled(button) && belongs(button) && submit(form, hidden) === button;
+        return current?.input === input && current.form === form && mode(current, row, initial);
+    }
+    function ready(state) {
+        const { form, input, button, hidden } = state;
+        return bound(state) && value(input) === text && enabled(button) && belongs(button) &&
+            submit(form, hidden) === button;
+    }
+    function keep(state) {
+        Object.defineProperty(window, key, { value: state, configurable: true });
+        setTimeout(() => { if (window[key] === state) delete window[key]; }, 15000);
+        return { status: 'prepared' };
+    }
+    function nativeInput(state) {
+        const { form, input, hidden } = state;
+        const empty = () => value(input) === '' || (input.isContentEditable && !input.textContent);
+        const focused = () => !document.hidden && document.activeElement === input && bound(state);
+        input.focus();
+        if (!focused() || !empty()) return stop('editor');
+        const guard = new AbortController();
+        let typed = false, invalid = false;
+        window.addEventListener('beforeinput', event => {
+            try {
+                if (!typed && !invalid && event.isTrusted && !event.isComposing && event.target === input &&
+                    event.inputType === 'insertText' && event.data === text && focused() && empty()) {
+                    typed = true;
+                    return;
+                }
+            } catch { /* A broken guard must still cancel the browser's default input. */ }
+            invalid = true;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }, { capture: true, signal: guard.signal });
+        // A controlled editor may consume beforeinput, render later and enable
+        // its button on another tick. Require a stable target across two samples.
+        async function readback() {
+            delete window[key];
+            try {
+                for (let n = 0; n < 9; n++) {
+                    if (!typed || invalid || !focused()) break;
+                    const button = submit(form, hidden);
+                    if (button && button === state.button && ready(state)) return keep(state);
+                    state.button = value(input) === text && enabled(button) ? button : null;
+                    await pause();
+                }
+                return stop('editor');
+            } finally {
+                guard.abort();
+            }
+        }
+        Object.defineProperty(window, key, { value: readback, configurable: true });
+        setTimeout(() => {
+            guard.abort();
+            if (window[key] === readback) delete window[key];
+        }, 15000);
+        return { status: 'ready' };
+    }
+    // Observe only new status messages after dispatch. Keep the most adverse
+    // classification, never the message itself. A positive toast is not proof.
+    function observeNotice() {
+        const selector = '[role="alert"],[role="status"],[aria-live="assertive"],[data-e2e="toast"],[class*="toast" i],[class*="message-notice"]';
+        const messages = () => all(document, selector).filter(el =>
+            !el.closest(card + ',[contenteditable],.comment-input-inner-container,[data-e2e="comment-input"]'));
+        const priority = ['none', 'accepted', 'review', 'rejected', 'restricted'];
+        const classify = message => {
+            if (/操作(?:过于|太)?频繁|安全验证|账号受限|禁止评论|评论已关闭|请先登录/.test(message)) return 'restricted';
+            if (/(发布|发送|评论|回复)失败|无法(发布|发送|评论|回复)/.test(message)) return 'rejected';
+            if (/审核中|正在审核|待审核|审核通过后/.test(message)) return 'review';
+            if (/(发布|发送|评论|回复)成功|已(发布|发送|评论|回复)/.test(message)) return 'accepted';
+            return 'none';
+        };
+        let ui = 'none';
+        const previous = new WeakMap(messages().map(el => [el, classify(label(el))]));
+        const observer = new MutationObserver(() => {
+            for (const el of messages()) {
+                const state = classify(label(el));
+                if (previous.get(el) === state) continue;
+                previous.set(el, state);
+                if (priority.indexOf(state) > priority.indexOf(ui)) ui = state;
+            }
+        });
+        observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+        setTimeout(() => observer.disconnect(), 60000);
+        return () => ui;
     }
     // The host can perform a real browser click. Guard the exact control until
     // dispatch and expose only a read-only observation to subsequent calls.
@@ -154,6 +245,7 @@ async function compose(target, key, commit, helpers) {
         const handler = new AbortController();
         const sequence = ['pointerdown','mousedown','pointerup','mouseup','click'];
         let step = 0, clickedAt = 0, changed = false;
+        let notice = () => 'none';
         function capture(event) {
             let allowed = false;
             try {
@@ -162,7 +254,9 @@ async function compose(target, key, commit, helpers) {
                     document.querySelectorAll(selector).length !== 1 || !visible() || !ready(state)) return;
                 if (event.type === 'click') {
                     prior.push(...rows().map(cid).filter(Boolean));
+                    notice = observeNotice();
                     clickedAt = Date.now();
+                    setTimeout(() => { delete window[key]; }, 60000);
                 }
                 step++;
                 allowed = true;
@@ -177,7 +271,7 @@ async function compose(target, key, commit, helpers) {
         button.dataset.xunkeSend = key;
         for (const type of sequence) window.addEventListener(type, capture, { capture: true, signal: handler.signal });
         window[key] = () => ({
-            trustedClick: !!clickedAt && !changed, clickedAt, prior: [...new Set(prior)],
+            trustedClick: !!clickedAt && !changed, clickedAt, prior: [...new Set(prior)], ui: notice(),
             // A rich editor can become readonly while the request is in flight.
             // Missing editor state never implies the draft was cleared.
             cleared: input.isConnected && value(input)?.trim() === '', restricted: !!restricted(),
@@ -185,11 +279,11 @@ async function compose(target, key, commit, helpers) {
         setTimeout(() => {
             handler.abort();
             if (button.dataset.xunkeSend === key) delete button.dataset.xunkeSend;
-        }, 5000);
-        setTimeout(() => { delete window[key]; }, 25000);
+            if (!clickedAt) delete window[key];
+        }, 15000);
         return { status: 'ready' };
     }
-    if (commit) {
+    if (commit === 'arm' || commit === true) {
         const state = window[key];
         delete window[key];
         if (!state || !ready(state)) return stop('editor');
@@ -236,13 +330,13 @@ async function compose(target, key, commit, helpers) {
     }
     if (!current || !mode(current, row) || attachment(current.form) || value(current.input).trim()) return stop('editor');
     const hidden = !arrows(current.form).length;
+    const state = { ...current, row, index, hidden, initial: mode(current, row) };
+    if (commit === 'input') return nativeInput(state);
     if (!enter(current.input)) return stop('editor');
     await pause();
-    const state = { ...current, row, index, hidden, button: submit(current.form, hidden) };
+    state.button = submit(current.form, hidden);
     if (!ready(state)) return stop('editor');
-    Object.defineProperty(window, key, { value: state, configurable: true });
-    setTimeout(() => { if (window[key] === state) delete window[key]; }, 15000);
-    return { status: 'prepared' };
+    return keep(state);
 }
 
 function unwrap(value) {
@@ -254,14 +348,17 @@ export async function executeComment(page, args, reply) {
     const key = randomUUID();
     const expression = commit => `(${compose})(${JSON.stringify(target)},${JSON.stringify(key)},${commit},${commentDOM})`;
     if (await page.senderId() !== target.sender) return [{ status: 'manual', reason: 'target' }];
-    const result = unwrap(await page.evaluateOnce(expression(false)));
+    const readback = 'window["' + key + '"]()';
+    const result = unwrap(page.insertOnce ? await page.insertOnce({
+        prepare: expression("'input'"), readback,
+    }) : await page.evaluateOnce(expression(false)));
     if (result?.status === 'manual') return [result];
     if (result?.status !== 'prepared') throw new CommandExecutionError('Unconfirmed editor preflight');
     if (await page.senderId() !== target.sender) return [{ status: 'manual', reason: 'target' }];
     const receipt = unwrap(typeof page.clickOnce === 'function' ? await page.clickOnce({
         prepare: expression("'arm'"),
         selector: '[data-xunke-send="' + key + '"]',
-        readback: 'window["' + key + '"]()',
+        readback,
     }) : await page.submitOnce(expression(true)));
     if (!['manual', 'unknown'].includes(receipt?.status)) throw new CommandExecutionError('Missing submission evidence');
     return [receipt];

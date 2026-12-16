@@ -143,3 +143,34 @@ test('a host offering a native click gets exactly one bound plan without a fallb
     assert.equal(clicks,1);
     assert.equal(result.status,'manual');
 });
+
+test('the host owns single-line input and click with no synthetic fallback', async()=>{
+    const sender='MS4wLjABAAAAfictional01';
+    const params={video,work_id:video,url:'https://www.douyin.com/video/'+video,text:'示例',sender};
+    const post=command('comment-post').func;
+    const calls=[];
+    const page={
+        senderId:async()=>sender,
+        evaluateOnce:assert.fail,
+        submitOnce:assert.fail,
+        async insertOnce({prepare,readback}){
+            assert.equal(typeof prepare,'string');
+            assert.equal(typeof readback,'string');
+            calls.push('input');
+            return {status:'prepared'};
+        },
+        async clickOnce(){
+            calls.push('click');
+            return {status:'unknown'};
+        },
+    };
+    await post(page,params);
+    assert.deepEqual(calls,['input','click']);
+    const stopped=await post({...page,insertOnce:async()=>({status:'manual',reason:'editor'})},params);
+    assert.equal(stopped[0].status,'manual');
+    await assert.rejects(post({...page,insertOnce:async()=>{throw Error('stopped')}},params),/stopped/);
+    await assert.rejects(post({...page,clickOnce:undefined},params),e=>e.code==='ARGUMENT');
+    for (const sep of ['\n','\u2028','\u2029','\u0085'])
+        await assert.rejects(post(page,{...params,text:'a'+sep+'b'}),e=>e.code==='ARGUMENT');
+    assert.deepEqual(calls,['input','click']);
+});
