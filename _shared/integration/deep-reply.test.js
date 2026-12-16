@@ -90,6 +90,7 @@ async function page({target, prepare, commit}, mode) {
             if (mode.startsWith('author-')) {
                 const user=child.querySelector('a');
                 user.innerHTML='<span>同名作者</span><div>作者</div>';
+                if (mode==='author-nested') user.innerHTML='<span><span>同名作者</span></span><div><div>作者</div></div>';
                 if (mode==='author-plain') user.textContent='同名作者';
                 if (mode==='author-other') user.lastElementChild.textContent='其他';
                 if (mode==='author-extra') user.append('另一个昵称');
@@ -116,7 +117,7 @@ async function page({target, prepare, commit}, mode) {
 }
 
 test('reveal only the bound root and child before the single submission', {skip:!chrome}, async t => {
-    const modes=['ok','author-badge','author-other','author-plain','author-extra','ambiguous-root','ambiguous-control','other-work','stalled','draft','switch','cross','duplicate','conflict','lost'];
+    const modes=['ok','author-badge','author-nested','author-other','author-plain','author-extra','ambiguous-root','ambiguous-control','other-work','stalled','draft','switch','cross','duplicate','conflict','lost'];
     const cases=[];
     for (const layout of ['video','note']) cases.push(await scripts(layout));
     const profile=mkdtempSync(join(tmpdir(),'deep-reply-'));
@@ -137,7 +138,7 @@ test('reveal only the bound root and child before the single submission', {skip:
                 const expanded=['ambiguous-root','ambiguous-control','other-work'].includes(mode) ? 0 :
                     ['stalled','draft','switch'].includes(mode) ? 1 : 2;
                 const chosen=(mode.startsWith('author-')||['ok','lost'].includes(mode))?[job.comment_id]:[];
-                assert.deepEqual(actual,{sent:Number(['ok','author-badge','author-plain'].includes(mode)),expanded,scrolled:7,chosen,wrong:0});
+                assert.deepEqual(actual,{sent:Number(['ok','author-badge','author-nested','author-plain'].includes(mode)),expanded,scrolled:7,chosen,wrong:0});
             });
         }
     } finally {

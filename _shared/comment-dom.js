@@ -37,7 +37,8 @@ export function commentDOM(work) {
     function nickname(link) {
         const [name, badge] = link.children;
         if (link.children.length === 2 && name.localName === 'span' && badge.localName === 'div' &&
-            visible(name) && visible(badge) && !badge.children.length && label(badge) === '作者' &&
+            visible(name) && visible(badge) && label(badge) === '作者' &&
+            normalize(badge.textContent) === '作者' &&
             label(link) === normalize(label(name) + ' 作者')) return label(name);
         return label(link);
     }
