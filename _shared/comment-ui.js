@@ -233,7 +233,7 @@ async function compose(target, key, commit, helpers) {
     }
     // The host can perform a real browser click. Guard the exact control until
     // dispatch and expose only a read-only observation to subsequent calls.
-    function arm(state, prior) {
+    async function arm(state, prior) {
         const { button, input } = state;
         const selector = '[data-xunke-send="' + key + '"]';
         const visible = () => {
@@ -241,7 +241,18 @@ async function compose(target, key, commit, helpers) {
             return !document.hidden && button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
         };
         button.scrollIntoView({ block: 'center', behavior: 'instant' });
-        if (!visible() || !ready(state) || document.querySelector(selector)) return stop('editor');
+        // Scroll and sticky controls can settle on different animation frames.
+        // Require two matching hit tests without reselecting a replaced button.
+        let previous;
+        for (let sample = 0; ; sample++) {
+            if (!ready(state) || document.hidden || document.querySelector(selector)) return stop('editor');
+            const r = button.getBoundingClientRect();
+            const position = visible() && [r.x,r.y,r.width,r.height].join(',');
+            if (position && position === previous) break;
+            if (sample === 8) return stop('editor');
+            previous = position;
+            await pause();
+        }
         const handler = new AbortController();
         const sequence = ['pointerdown','mousedown','pointerup','mouseup','click'];
         let step = 0, clickedAt = 0, changed = false;
