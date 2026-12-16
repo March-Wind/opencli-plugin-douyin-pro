@@ -102,36 +102,42 @@ async function compose(target, key, commit, helpers) {
         return [...form.querySelectorAll('input[type="file"]')].some(item => item.files.length) ||
             all(form, 'img,video,[data-attachment],[contenteditable="false"]').length > 0;
     }
+    function replyIds(scope) {
+        const marks = [scope, ...all(scope, '[data-reply-to],[data-reply-to-id],[data-reply-comment-id]')];
+        return marks.flatMap(el => [el.dataset.replyTo, el.dataset.replyToId, el.dataset.replyCommentId]).filter(Boolean);
+    }
     // Desktop notes keep the ordinary placeholder. A separate quote and a
     // single selected control must agree with the exact row on every check.
-    function noteMode(form, row, retained) {
+    function noteMode(form, row, ids) {
         const selected = rows().flatMap(item => own(item, 'button,span,div,[role="button"]')
             .filter(el => !el.children.length && !el.closest(body) && label(el) === '回复中'));
         const container = form.closest('.comment-input-container');
         const siblings = container ? all(form.parentElement, ':scope > div').filter(el => el !== form) : [];
-        if (!selected.length && !siblings.length) return retained === 'banner' ? false : null;
+        if (!selected.length && !siblings.length) return null;
         const banner = only(siblings);
         if (!row || !banner || !belongs(banner) || form.previousElementSibling !== banner ||
             !container.parentElement?.contains(row) || only(selected)?.closest(card) !== row) return false;
         const name = identity(row).nickname;
         const text = normalize(renderedText(banner));
-        return name && text === normalize('回复@' + name + ': ' + original) && 'banner';
+        if (!name || text !== normalize('回复@' + name + ': ' + original)) return false;
+        const explicit = ids.concat(replyIds(banner));
+        if (explicit.some(id => id !== comment_id)) return false;
+        return explicit.length ? 'banner-id' : 'banner';
     }
     function mode({ form, input }, row, retained) {
-        const marks = [form, ...all(form, '[data-reply-to],[data-reply-to-id],[data-reply-comment-id]')];
-        const ids = marks.flatMap(el => [el.dataset.replyTo, el.dataset.replyToId, el.dataset.replyCommentId]).filter(Boolean);
+        const ids = replyIds(form);
         const prompts = [input.placeholder, input.dataset.placeholder, input.getAttribute('aria-label'),
             ...all(form, '.reply-to,.reply-target,[data-e2e="reply-target"],.public-DraftEditorPlaceholder-inner').map(label)]
             .map(normalize);
         const labels = prompts.filter(s => /^回复/.test(s));
         if (note && !form.closest(card)) {
-            const selection = noteMode(form, row, retained);
+            const selection = noteMode(form, row, ids);
             if (selection !== null) {
-                if (ids.some(id => id !== comment_id) || labels.length || (retained && retained !== 'banner')) return false;
+                if (labels.length || (retained && retained !== selection)) return false;
                 return selection;
             }
         }
-        if (retained === 'banner') return false;
+        if (retained === 'banner' || retained === 'banner-id') return false;
         if (!row) return !ids.length && !labels.length;
         if (prompts.some(s => /^(?:留下你的精彩评论|说点什么|发表评论)/.test(s))) return false;
         if (retained === 'id' && !ids.length) return false;
