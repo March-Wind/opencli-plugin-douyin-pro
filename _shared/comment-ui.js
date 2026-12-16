@@ -52,6 +52,33 @@ async function compose(target, key, commit, helpers) {
     }
     const valid = () => !restricted() && location.origin + location.pathname.replace(/\/$/, '') === url && account();
 
+    // Desktop notes can mount an invisible copy of the thread before the
+    // actual panel opens. Never toggle a visible editor or a second panel.
+    async function openNotePanel() {
+        if (forms().length || rows().length) return true;
+        const icon = 'div[data-e2e="feed-comment-icon"]';
+        for (let wait = 0; wait < 12 && !all(document, icon).length; wait++) {
+            await pause();
+            if (!valid()) return false;
+            if (forms().length || rows().length) return true;
+        }
+        const button = only(all(document, icon));
+        const main = only(all(document, 'main'));
+        if (!main || !main.contains(button) || !enabled(button) || !belongs(button) ||
+            button.closest('button,[contenteditable]') || !valid()) return false;
+        const box = button.getBoundingClientRect();
+        if (!button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)))
+            return false;
+        button.click();
+        for (let wait = 0; wait < 18; wait++) {
+            await pause();
+            if (!valid() || !main.isConnected) return false;
+            const form = only(forms());
+            if (form) return main.contains(form) && belongs(form);
+        }
+        return false;
+    }
+
     function exactRow() {
         const row = only(rows().filter(item => cid(item) === comment_id));
         if (!row || !belongs(row) || identity(row).sec_uid !== uid || normalize(content(row)) !== normalize(original)) return null;
@@ -304,10 +331,14 @@ async function compose(target, key, commit, helpers) {
         state.button.click();
         return { status: 'unknown', reason: 'unconfirmed', clickedAt, prior };
     }
-    for (let i = 0; i < 18 && (!valid() || (comment_id && !rows().length)); i++) {
+    const note = url === 'https://www.douyin.com/note/' + target.work_id;
+    for (let i = 0; i < 18 && (!valid() || (!note && comment_id && !rows().length)); i++) {
         if (restricted()) return stop('restricted');
         await pause();
     }
+    if (!valid()) return stop('target');
+    if (note && !await openNotePanel()) return stop('editor');
+    for (let i = 0; note && comment_id && !rows().length && i < 18; i++) await pause();
     if (!valid()) return stop('target');
     // Some work pages mount the first five rows only. Scroll the comments,
     // never a navigation control, and stop once the requested ID is present.

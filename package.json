@@ -1,6 +1,6 @@
 {
   "name": "opencli-plugin-douyin-pro",
-  "version": "0.1.1-xunke.8",
+  "version": "0.1.1-xunke.9",
   "type": "module",
   "private": true,
   "description": "Douyin extended commands for OpenCLI (comments, follower stats, likes/following, user search)",
