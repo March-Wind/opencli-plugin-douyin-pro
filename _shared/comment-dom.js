@@ -63,10 +63,11 @@ export function commentDOM(work) {
     function quote(text) {
         return text.includes(unknownImage) ? '' : text.trim();
     }
+    const renderedText = element => quote(rendered(element));
     function content(row) {
         const fields = own(row, body);
         if (fields.length > 1) return '';
-        if (fields.length) return quote(rendered(fields[0]));
+        if (fields.length) return renderedText(fields[0]);
         const text = Array.from(row.childNodes, child => rendered(child, true)).join('');
         const lines = text.split('\n').map(normalize).filter(Boolean);
         const start = lines.findIndex(value => menu.test(value));
@@ -79,5 +80,5 @@ export function commentDOM(work) {
         !['/video/' + work, '/note/' + work].includes(location.pathname.replace(/\/$/, '')) ||
         all(document, '#login-btn,.login-modal,.login-container,[class*="login-mask"],iframe[src*="captcha"]').length ||
         /验证码中间页|请完成安全验证|拖动滑块|安全校验|请先登录|请登录后|操作太频繁|访问频次异常|无法评论|评论已关闭/.test(document.title + ' ' + document.body.innerText);
-    return { card, body, normalize, label, only, all, own, rows, belongs, profile, cid, parent, identity, content, restricted };
+    return { card, body, normalize, label, only, all, own, rows, belongs, profile, cid, parent, identity, content, renderedText, restricted };
 }
