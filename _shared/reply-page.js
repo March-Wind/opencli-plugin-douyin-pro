@@ -1,7 +1,7 @@
 // One read-only expansion at a time. An exact author and full quote may locate
 // a preview, but never grant the right to write to that person.
 export function readThread({ video, root, author, quote, more, previous }, helpers) {
-    const { all, own, rows, body, card, belongs, restricted, cid, parent, content, identity, normalize } = helpers(video);
+    const { all, expandControl, rows, card, belongs, restricted, cid, parent, content, identity, normalize } = helpers(video);
     if (restricted()) return { blocked: true };
     const roots = rows().filter(row => row.dataset.e2e === 'comment-item' && !parent(row));
     const exact = roots.filter(row => cid(row) === root);
@@ -32,13 +32,8 @@ export function readThread({ video, root, author, quote, more, previous }, helpe
     }
     const snapshot = { rows: result };
     if (result.length >= more) return snapshot;
-    const labels = own(floor, 'button,span,div').filter(el =>
-        !el.children.length && !el.closest('a,form,:disabled,[aria-disabled=true],[contenteditable=true]') &&
-        !el.closest(body) && (exact.length || el.closest('button[type=button]')) && belongs(el));
-    const available = labels.filter(el => /^展开\s*[1-9]\d*\s*条回复$/.test(el.innerText.trim()) ||
-        (el.innerText.trim() === '展开更多' && result.length && labels.some(a => a.innerText.trim() === '收起')));
-    if (available.length !== 1) return snapshot;
-    const [button] = available;
+    const button = expandControl(floor, exact.length, result.length);
+    if (!button) return snapshot;
     // Never expand twice while the previous render is still in flight.
     const marker = JSON.stringify([button.innerText.trim(), result.length, result.map(row => row.cid)]);
     if (previous && (previous === marker || button.innerText.trim() !== '展开更多')) return snapshot;

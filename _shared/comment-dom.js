@@ -75,10 +75,18 @@ export function commentDOM(work) {
             /^(?:刚刚|昨天|前天|\d+\s*(?:秒|小时|分钟|天|周|个月|月|年)前|(?:\d{4}-)?\d{1,2}-\d{1,2})(?:[ ·]|$)/.test(value));
         return start > 0 && end > start ? quote(lines.slice(start + 1, end).join(' ')) : '';
     }
+    function expandControl(floor, known, count) {
+        const labels = own(floor, 'button,span,div').filter(el =>
+            !el.children.length && !el.closest('a,form,:disabled,[aria-disabled=true],[contenteditable=true]') &&
+            !el.closest(body + ',[data-e2e="comment-send"],.comment-input-inner-container,[data-e2e="comment-input"]') && (known || el.closest('button[type=button]')) && belongs(el));
+        const available = labels.filter(el => /^展开\s*[1-9]\d*\s*条回复$/.test(el.innerText.trim()) ||
+            (el.innerText.trim() === '展开更多' && count && labels.some(a => a.innerText.trim() === '收起')));
+        return only(available);
+    }
     const restricted = () => location.origin !== 'https://www.douyin.com' ||
         new URLSearchParams(location.search).has('modal_id') ||
         !['/video/' + work, '/note/' + work].includes(location.pathname.replace(/\/$/, '')) ||
         all(document, '#login-btn,.login-modal,.login-container,[class*="login-mask"],iframe[src*="captcha"]').length ||
         /验证码中间页|请完成安全验证|拖动滑块|安全校验|请先登录|请登录后|操作太频繁|访问频次异常|无法评论|评论已关闭/.test(document.title + ' ' + document.body.innerText);
-    return { card, body, normalize, label, only, all, own, rows, belongs, profile, cid, parent, identity, content, renderedText, restricted };
+    return { card, body, normalize, label, only, all, own, rows, belongs, profile, cid, parent, identity, content, renderedText, expandControl, restricted };
 }

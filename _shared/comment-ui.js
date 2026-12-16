@@ -36,7 +36,7 @@ function checkedTarget(page, args, reply) {
 async function compose(target, key, commit, helpers) {
     const { sender, text, url, uid, original, comment_id, parent_id } = target;
     const { all, own, only, card, body, normalize, label, profile, identity, cid,
-        content, renderedText, rows, parent, belongs, restricted } = helpers(target.work_id);
+        content, renderedText, rows, parent, belongs, expandControl, restricted } = helpers(target.work_id);
     const note = url === 'https://www.douyin.com/note/' + target.work_id;
     const pause = () => new Promise(resolve => setTimeout(resolve, 160));
     const stop = reason => ({ status: 'manual', reason });
@@ -85,7 +85,61 @@ async function compose(target, key, commit, helpers) {
         if (!row || !belongs(row) || identity(row).sec_uid !== uid || normalize(content(row)) !== normalize(original)) return null;
         const root = parent(row);
         if (!parent_id) return !root && row.dataset.e2e === 'comment-item' ? row : null;
-        return root && cid(root) === parent_id && rows().filter(item => cid(item) === parent_id).length === 1 ? row : null;
+        if ([row.dataset.rootId, row.dataset.rootCommentId].some(id => id && id !== parent_id)) return null;
+        return root && root === floor() ? row : null;
+    }
+
+    function floor() {
+        const root = only(rows().filter(item => cid(item) === parent_id));
+        return root && root.dataset.e2e === 'comment-item' && !parent(root) && belongs(root) ? root : null;
+    }
+
+    // The 15 s bridge deadline includes editor preparation. Wait for actual
+    // progress, never repeat a pending expansion or try a different floor.
+    const until = Date.now() + 10000;
+    async function changed(check) {
+        for (let wait = 0; wait < 10 && Date.now() < until; wait++) {
+            await pause();
+            if (!valid()) return false;
+            if (check()) return true;
+        }
+        return false;
+    }
+
+    async function reveal() {
+        const roots = () => rows().filter(item => !parent(item));
+        const children = root => all(root, card).filter(item => parent(item) === root);
+        const seen = new Set();
+        let opened = false;
+        for (let hop = 0; hop < 40 && Date.now() < until; hop++) {
+            const list = rows();
+            if (list.some(item => cid(item) === comment_id)) return;
+            if (forms().length > 1 || !forms().every(clean)) return stop('editor');
+            if (!valid()) return stop('target');
+            if (parent_id && list.some(item => cid(item) === parent_id)) {
+                const root = floor();
+                if (!root) return stop('target');
+                const count = children(root).length;
+                const control = expandControl(root, true, count);
+                if (!control || !enabled(control) || (opened && label(control) !== '展开更多')) return stop('target');
+                control.scrollIntoView({ block: 'center', behavior: 'instant' });
+                const r = control.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                if (!control.contains(hit) || floor() !== root || !valid() ||
+                    expandControl(root, true, count) !== control) return stop('target');
+                control.click();
+                opened = true;
+                if (!await changed(() => root === floor() && children(root).length > count)) return stop('target');
+            } else {
+                const last = roots().at(-1);
+                const marker = last && (cid(last) || last);
+                if (opened || !last || !belongs(last) || seen.has(marker)) return stop('target');
+                seen.add(marker);
+                last.scrollIntoView({ block: 'start', behavior: 'instant' });
+                if (!await changed(() => roots().at(-1) !== last)) return stop('target');
+            }
+        }
+
     }
 
     function active(row) {
@@ -369,18 +423,9 @@ async function compose(target, key, commit, helpers) {
     if (note && !await openNotePanel()) return stop('editor');
     for (let i = 0; note && comment_id && !rows().length && i < 18; i++) await pause();
     if (!valid()) return stop('target');
-    // Some work pages mount the first five rows only. Scroll the comments,
-    // never a navigation control, and stop once the requested ID is present.
-    for (let hop = 0; comment_id && hop < 5; hop++) {
-        const list = rows();
-        if (list.some(item => cid(item) === comment_id)) break;
-        if (forms().length > 1 || !forms().every(clean)) return stop('editor');
-        const last = list.at(-1);
-        if (!last || !belongs(last)) break;
-        last.scrollIntoView({ block: 'start' });
-        for (let wait = 0; wait < 8 && rows().at(-1) === last; wait++) await pause();
-        if (!valid()) return stop('target');
-        if (rows().at(-1) === last) break;
+    if (comment_id) {
+        const failed = await reveal();
+        if (failed) return failed;
     }
     if (ownText()) return stop('duplicate');
     const row = comment_id ? exactRow() : null;
